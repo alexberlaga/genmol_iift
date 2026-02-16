@@ -63,10 +63,18 @@ training:
   antithetic_sampling: True
   sampling_eps: 1e-3
   global_mean_loss: True
+  freeze_backbone: True
   # All token losses are summed and divided by total token count: sum(all_tokens)/count(all_tokens)
   # Examples with more tokens (longer sequences) implicitly contribute more to the loss
   # It's weighted by sequence length
   use_bracket_safe: False
+
+guidance:
+  enabled: True
+  input_type: hidden_states  # hidden_states / logits
+  hidden_dim: 512
+  time_embed_dim: 64
+  dropout: 0.1
 
 callback:
   _target_: lightning.pytorch.callbacks.ModelCheckpoint

@@ -59,7 +59,10 @@ class Sampler:
         attention_mask = x != self.pad_index
         
         for i in range(num_steps):
-            logits = self.model(x, attention_mask)
+            t_step = 1.0 - (i / max(num_steps - 1, 1))
+            t = torch.full((x.shape[0],), t_step, device=x.device, dtype=torch.float32)
+            mask_positions = x == self.model.mask_index
+            logits = self.model(x, attention_mask, t=t, mask_positions=mask_positions)
 
             if gamma and w:
                 x_poor = x.clone()
@@ -72,7 +75,8 @@ class Sampler:
                 num_mask_poor = int(context_tokens.sum() * gamma)
                 mask_idx_poor = random.sample(context_token_ids, num_mask_poor)
                 x_poor[:, mask_idx_poor] = self.model.mask_index
-                logits_poor = self.model(x_poor, attention_mask=attention_mask)
+                mask_positions_poor = x_poor == self.model.mask_index
+                logits_poor = self.model(x_poor, attention_mask=attention_mask, t=t, mask_positions=mask_positions_poor)
                 logits = w * logits + (1 - w) * logits_poor
 
             x = self.mdlm.step_confidence(logits, x, i, num_steps, softmax_temp, randomness)
