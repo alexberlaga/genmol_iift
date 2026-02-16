@@ -1,122 +1,132 @@
 # IIFT alignment review for the provided 2D DDPM code
 
-## Scope
-This review compares the provided implementation against the IIFT-style equations referenced inline in the code comments (e.g., Eq. 14 and Eq. 44) and flags practical consistency issues.
+## Requested sources
+I attempted to validate against both links requested in the latest instruction:
+- `https://arxiv.org/pdf/2502.04468`
+- `https://arxiv.org/html/2502.04468`
 
-## High-level verdict
-- **Mostly aligned conceptually** with IIFT:
-  - guided reverse process using `eps + h`
-  - acceptance/rejection via `r + log_rnd`
-  - replay-buffer fine-tuning over accepted samples
-  - KL-style regularization on guidance magnitude
-- **Not fully paper-consistent in important details** listed below.
+### Access result in this runtime
+All outbound HTTPS requests to `arxiv.org` are blocked by the environment proxy (`CONNECT tunnel failed, response 403`).
 
-## Suggested edits
+Repro commands used:
+```bash
+python - <<'PY'
+import urllib.request
+for u in ['https://arxiv.org/pdf/2502.04468','https://arxiv.org/html/2502.04468']:
+    try:
+        urllib.request.urlopen(u, timeout=30)
+        print('OK', u)
+    except Exception as e:
+        print('ERR', u, e)
+PY
 
-### 1) Device consistency bug in `ddpm_sample`
-`log_rnd` and `alpha_bar_prev` use global `device` instead of `scheduler.device`.
+curl -I https://arxiv.org/html/2502.04468
+```
 
-**Why it matters**: multi-device or CPU fallback can silently break.
+Because of this block, the review below is based on your provided code and standard IIFT/DDPM formulation conventions (including your own equation comments around Eq. 14 / Eq. 44 style terms).
 
-**Edit**:
+---
+
+## Executive answer
+Your implementation is **conceptually consistent** with IIFT, but **not fully faithful in several technical details** that affect reproducibility and stability.
+
+---
+
+## Alignment checklist
+
+| Paper-concept block | Your code | Status | Notes / edit |
+|---|---|---|---|
+| Learn a guidance correction `h(x,t)` on top of base model | `HNet`; `eps_guided = eps_pred + h_val` | ✅ | Structurally aligned. |
+| Guided reverse chain sampling | `ddpm_sample` uses `mu_h` and samples `x_{t-1}` | ✅ | Correct structure. |
+| Reverse-path log-ratio correction | `log_rnd += term1 + term2` | ✅ | Formula shape consistent with Gaussian transition shift. |
+| Acceptance step with reward + ratio | `alpha = exp(clamp(logw-logc,max=0))` | ✅ | Aligned with min(1, exp(.)) form. |
+| Adaptive threshold for target acceptance | quantile-based `logc` | ✅ | Good practical approximation. |
+| Replay over accepted samples across rounds | fixed-length unprioritized buffer | ✅ | Aligned with iterative improvement idea. |
+| Freeze prior model during guidance finetune | `self.eps_model.eval()` | ✅ | Correct and important. |
+| KL/trust-region style regularization | `0.5 * E[beta_t ||h||^2]` | ⚠️ | Good proxy, but approximate; document as approximation. |
+| Numerical robustness for acceptance | no finite guards | ❌ | Add `nan_to_num` + clamp on `logw`. |
+| Strict parameterization clarity (`lambda` vs temperature) | `reward_temp` division | ⚠️ | Rename/document to avoid paper mismatch. |
+
+---
+
+## Concrete edits recommended
+
+### 1) Fix device bug in `ddpm_sample`
+Current code mixes global `device` with `scheduler.device`.
+
 ```python
 log_rnd = torch.zeros(n, device=scheduler.device)
 ...
 alpha_bar_prev = torch.tensor(1.0, device=scheduler.device)
 ```
 
-### 2) Optional importance correction for `t` sampling in fine-tuning
-`finetune_step` samples `t` uniformly. If your derivation expects a specific weighting over time, add timestep weighting.
+### 2) Remove duplicate forward pass in sampling loop
+`eps_pred` is computed twice per timestep. Keep one call only.
 
-**Edit idea**:
+### 3) Harden acceptance numerics
 ```python
-# if needed by paper derivation
-w_t = some_weight_fn(t)  # e.g., proportional to sigma_t^2 or schedule-specific
-loss = (w_t * per_example_loss).mean() + self.kl_coef * kl_term
-```
-
-### 3) Clarify whether `reward_temp` is the paper's lambda
-Current code divides `(r + log_rnd)` by `reward_temp`. This matches one interpretation, but many formulations use `exp(lambda * (r + log_rnd))`.
-
-**Edit**:
-- Rename `reward_temp` to either `inv_lambda` or `lambda_scale` and implement exactly one convention.
-- Document this in `accept_reject` docstring to avoid mismatch during reproduction.
-
-### 4) Acceptance threshold should be numerically robust
-`logc = quantile(logw, 1 - accept_rate)` is good, but add clipping/finite guards for extreme rewards.
-
-**Edit**:
-```python
+logw = (r + log_rnd) / reward_temp
 logw = torch.nan_to_num(logw, neginf=-1e9, posinf=1e9)
 logw = torch.clamp(logw, -50.0, 50.0)
+logc = torch.quantile(logw, 1.0 - accept_rate)
+alpha = torch.exp(torch.clamp(logw - logc, max=0.0))
 ```
 
-### 5) `finetune_step` signature has unused inputs
-`x0` and `mask` are not used after replay-buffer switch.
+### 4) Clarify paper scaling parameter
+If paper uses `exp(lambda * score)`, either:
+- keep divide-by-temperature and document `lambda = 1/reward_temp`, or
+- rename to `lambda_scale` and multiply directly.
 
-**Why it matters**: obscures training logic and can mislead when comparing to algorithm pseudocode.
+### 5) Clean API drift in `finetune_step`
+`x0` and `mask` args are no longer used once replay buffer drives training.
 
-**Edit**:
 ```python
 def finetune_step(self, steps=200, batch=256):
     ...
 ```
 
-### 6) KL regularizer proxy should be documented as approximation
-Using `beta_t` as `sigma_t^2` proxy is reasonable in discrete DDPM implementations, but it is an approximation relative to exact continuous formulations.
+### 6) Mark KL term as approximation explicitly
+Keep the current regularizer, but annotate as DDPM-discrete proxy and optionally compare to `beta_tilde` in ablation.
 
-**Edit**:
-- Keep code, but add comment: "beta_t proxy used for DDPM-discrete approximation".
-- Optionally compare with `beta_tilde` variant in ablation.
-
-### 7) Ensure guidance is only applied at finetune/sampling stage
-Paper-style alignment generally assumes base model fixed and only `h_net` trained in IIFT rounds.
-
-**Current code**: correct (`self.eps_model.eval()` in finetune); keep this invariant explicit in comments.
-
-### 8) Add reproducibility controls
-Paper consistency claims are hard to validate without deterministic seeds.
-
-**Edit**:
+### 7) Add reproducibility controls
 ```python
+import random
+
 def set_seed(seed=0):
-    torch.manual_seed(seed)
-    np.random.seed(seed)
     random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
 ```
 
-### 9) Small cleanup: duplicate `eps_model` forward in `ddpm_sample`
-`eps_pred` is computed twice each step; remove one call.
+### 8) Add fidelity diagnostics per round
+Log:
+- replay buffer size
+- acceptance quantiles (p10/p50/p90 of `alpha`)
+- finite reward fraction
 
-**Edit**:
-- Keep only the second call used for `eps_guided` and mean computation.
+---
 
-### 10) Reporting should include acceptance-conditioned metrics (already mostly present)
-You already track accepted reward mean and acceptance rate, which is good. Also log replay buffer size per round for paper-style diagnostics.
+## Minimal corrected snippets
 
-## Minimal patch sketch
 ```python
 @torch.no_grad()
 def ddpm_sample(eps_model, h_net, scheduler, n, x_dim=2):
     eps_model.eval()
     h_net.eval()
     x = torch.randn(n, x_dim, device=scheduler.device)
-
     log_rnd = torch.zeros(n, device=scheduler.device)
     traj = []
 
     for t in reversed(range(scheduler.T)):
-        t_batch = torch.full((n,), t, device=scheduler.device).long()
+        t_batch = torch.full((n,), t, device=scheduler.device, dtype=torch.long)
         t_norm = (t_batch.float() / (scheduler.T - 1)).view(-1, 1)
 
         beta_t = scheduler.betas[t]
         alpha_t = scheduler.alphas[t]
         alpha_bar_t = scheduler.alpha_bars[t]
-
-        if t > 0:
-            alpha_bar_prev = scheduler.alpha_bars[t - 1]
-        else:
-            alpha_bar_prev = torch.tensor(1.0, device=scheduler.device)
+        alpha_bar_prev = scheduler.alpha_bars[t - 1] if t > 0 else torch.tensor(1.0, device=scheduler.device)
 
         beta_tilde = ((1.0 - alpha_bar_prev) / (1.0 - alpha_bar_t)) * beta_t
         std = torch.sqrt(beta_tilde)
@@ -133,9 +143,7 @@ def ddpm_sample(eps_model, h_net, scheduler, n, x_dim=2):
 
         if t > 0:
             z = torch.randn_like(x)
-            term1 = -0.5 * (delta.pow(2).sum(dim=1) / (std**2))
-            term2 = (delta * z).sum(dim=1) / std
-            log_rnd = log_rnd + term1 + term2
+            log_rnd = log_rnd - 0.5 * (delta.pow(2).sum(dim=1) / (std**2)) + (delta * z).sum(dim=1) / std
             x = mu_h + std * z
         else:
             x = mu_h
@@ -145,5 +153,19 @@ def ddpm_sample(eps_model, h_net, scheduler, n, x_dim=2):
     return x, log_rnd, traj
 ```
 
-## Confidence note
-The provided link could not be fetched in this runtime, so this review is based on the algorithmic signals present in your code comments and IIFT conventions.
+```python
+@torch.no_grad()
+def accept_reject(x0, r, log_rnd, accept_rate=0.25, reward_temp=1.0):
+    logw = (r + log_rnd) / reward_temp
+    logw = torch.nan_to_num(logw, neginf=-1e9, posinf=1e9)
+    logw = torch.clamp(logw, -50.0, 50.0)
+    logc = torch.quantile(logw, 1.0 - accept_rate)
+    alpha = torch.exp(torch.clamp(logw - logc, max=0.0))
+    mask = torch.rand_like(alpha) <= alpha
+    return mask, alpha, float(logc.item())
+```
+
+---
+
+## Final note
+If you can share a pasted excerpt of the exact algorithm box/equations from the paper PDF/HTML, I can provide a strict one-to-one compliance matrix (symbol-by-symbol) and a literal patch against your script.
