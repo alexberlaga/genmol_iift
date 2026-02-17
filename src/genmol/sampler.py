@@ -51,15 +51,32 @@ class Sampler:
         self.pad_index = self.model.tokenizer.pad_token_id
         self.mdlm = self.model.mdlm
         self.mdlm.to_device(self.model.device)
+        self.last_generation_log_probs = None
         
     @torch.no_grad()
-    def generate(self, x, softmax_temp=1.2, randomness=2, fix=True, gamma=0, w=2, **kwargs):
+    def generate(
+        self,
+        x,
+        softmax_temp=1.2,
+        randomness=2,
+        fix=True,
+        gamma=0,
+        w=2,
+        return_log_probs=False,
+        **kwargs,
+    ):
         x = x.to(self.model.device)
         num_steps = max(self.mdlm.get_num_steps_confidence(x), 2)
         attention_mask = x != self.pad_index
-        
+
+        token_log_probs = torch.zeros(x.shape[0], device=x.device, dtype=torch.float32)
+
         for i in range(num_steps):
-            logits = self.model(x, attention_mask)
+            prev_x = x.clone()
+            t_step = 1.0 - (i / max(num_steps - 1, 1))
+            t = torch.full((x.shape[0],), t_step, device=x.device, dtype=torch.float32)
+            mask_positions = x == self.model.mask_index
+            logits = self.model(x, attention_mask, t=t, mask_positions=mask_positions)
 
             if gamma and w:
                 x_poor = x.clone()
@@ -69,24 +86,42 @@ class Sampler:
                     (x_poor[0] != self.pad_index).to(int)
                 context_token_ids = context_tokens.nonzero(as_tuple=True)[0].tolist()
                 # mask 100 * gamma % of the context (given fragments) tokens
-                num_mask_poor = int(context_tokens.sum() * gamma)
-                mask_idx_poor = random.sample(context_token_ids, num_mask_poor)
-                x_poor[:, mask_idx_poor] = self.model.mask_index
-                logits_poor = self.model(x_poor, attention_mask=attention_mask)
+                num_mask_poor = min(int(context_tokens.sum() * gamma), len(context_token_ids))
+                if num_mask_poor > 0:
+                    mask_idx_poor = random.sample(context_token_ids, num_mask_poor)
+                    x_poor[:, mask_idx_poor] = self.model.mask_index
+                mask_positions_poor = x_poor == self.model.mask_index
+                logits_poor = self.model(x_poor, attention_mask=attention_mask, t=t, mask_positions=mask_positions_poor)
                 logits = w * logits + (1 - w) * logits_poor
 
             x = self.mdlm.step_confidence(logits, x, i, num_steps, softmax_temp, randomness)
-            
+
+            if return_log_probs:
+                log_probs = torch.log_softmax(logits / softmax_temp, dim=-1)
+                chosen_log_probs = torch.gather(log_probs, dim=-1, index=x.unsqueeze(-1)).squeeze(-1)
+                newly_filled = (prev_x == self.model.mask_index) & (x != self.model.mask_index)
+                token_log_probs += (chosen_log_probs * newly_filled.to(chosen_log_probs.dtype)).sum(dim=-1)
+
         # decode to SAFE strings
-        samples = self.model.tokenizer.batch_decode(x, skip_special_tokens=True)
+        decoded_samples = self.model.tokenizer.batch_decode(x, skip_special_tokens=True)
         # convert to SMILES strings
         if self.model.config.training.get('use_bracket_safe'):
-            samples = [safe_to_smiles(bracketsafe2safe(s), fix=fix) for s in samples]
+            smiles_samples = [safe_to_smiles(bracketsafe2safe(s), fix=fix) for s in decoded_samples]
         else:
-            samples = [safe_to_smiles(s, fix=fix) for s in samples]
-        # remove None and take the largest
-        samples = [sorted(s.split('.'), key=len)[-1] for s in samples if s]
-        return samples
+            smiles_samples = [safe_to_smiles(s, fix=fix) for s in decoded_samples]
+
+        filtered_samples = []
+        filtered_log_probs = []
+        for i, sample in enumerate(smiles_samples):
+            if sample:
+                filtered_samples.append(sorted(sample.split('.'), key=len)[-1])
+                if return_log_probs:
+                    filtered_log_probs.append(float(token_log_probs[i].item()))
+
+        self.last_generation_log_probs = filtered_log_probs if return_log_probs else None
+        if return_log_probs:
+            return filtered_samples, filtered_log_probs
+        return filtered_samples
 
     def _insert_mask(self, x, num_samples, min_add_len=18, **kwargs):
         with open(os.path.join(ROOT_DIR, 'data/len.pk'), 'rb') as f:
