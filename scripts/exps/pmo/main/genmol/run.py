@@ -69,7 +69,14 @@ class GenMolOpt():
         print(f'\033[92m{self.fname}\033[0m')
     
     def set_initial_population(self):
-        df = pd.read_csv(os.path.join(ROOT_DIR, f'vocab/{self.args.oracle_name}.csv'))
+        vocab_path = os.path.join(ROOT_DIR, f'vocab/{self.args.oracle_name}.csv')
+        if not os.path.exists(vocab_path):
+            raise FileNotFoundError(
+                f"Vocabulary file not found: {vocab_path}. "
+                "Create it with scripts/exps/pmo/get_vocab.py, or for nitrogen_carbon_ratio use "
+                "scripts/exps/pmo/build_nitrogen_carbon_vocab.py --input_csv <your_csv>."
+            )
+        df = pd.read_csv(vocab_path)
         df = df.iloc[:self.args.population_size]
         self.population = list(zip(df['score'], df['frag']))
     
