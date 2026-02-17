@@ -138,9 +138,10 @@ class Sampler:
                     (x_poor[0] != self.pad_index).to(int)
                 context_token_ids = context_tokens.nonzero(as_tuple=True)[0].tolist()
                 # mask 100 * gamma % of the context (given fragments) tokens
-                num_mask_poor = int(context_tokens.sum() * gamma)
-                mask_idx_poor = random.sample(context_token_ids, num_mask_poor)
-                x_poor[:, mask_idx_poor] = self.model.mask_index
+                num_mask_poor = min(int(context_tokens.sum() * gamma), len(context_token_ids))
+                if num_mask_poor > 0:
+                    mask_idx_poor = random.sample(context_token_ids, num_mask_poor)
+                    x_poor[:, mask_idx_poor] = self.model.mask_index
                 mask_positions_poor = x_poor == self.model.mask_index
                 logits_poor = self.model(x_poor, attention_mask=attention_mask, t=t, mask_positions=mask_positions_poor)
                 logits = w * logits + (1 - w) * logits_poor
