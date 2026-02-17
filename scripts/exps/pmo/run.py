@@ -16,14 +16,20 @@
 
 import os
 import sys
-sys.path.append(os.path.realpath('.'))
+
+REPO_ROOT = os.path.realpath(os.path.join(os.path.dirname(__file__), '..', '..', '..'))
+SRC_ROOT = os.path.join(REPO_ROOT, 'src')
+
+if REPO_ROOT not in sys.path:
+    sys.path.append(REPO_ROOT)
+if SRC_ROOT not in sys.path:
+    sys.path.append(SRC_ROOT)
 
 import argparse
 import yaml
 from time import time
 from tdc import Oracle
-from scripts.exps.pmo.main.genmol.run import GenMol_Optimizer as Optimizer
-from scripts.exps.pmo.custom_rewards import nitrogen_carbon_ratio
+from scripts.exps.pmo.custom_rewards import NitrogenCarbonRatioOracle
 
 # https://github.com/wenhao-gao/mol_opt/blob/main/run.py
 def main():
@@ -65,6 +71,7 @@ def main():
     path_main = os.path.dirname(os.path.realpath(__file__))
     path_main = os.path.join(path_main, 'main/genmol')
     sys.path.append(path_main)
+    from scripts.exps.pmo.main.genmol.run import GenMol_Optimizer as Optimizer
     
     if args.output_dir is None:
         args.output_dir = os.path.join(path_main, "results")
@@ -80,7 +87,7 @@ def main():
         config = yaml.safe_load(open(os.path.join(path_main, args.config)))
     
     if args.oracle == 'nitrogen_carbon_ratio':
-        oracle = nitrogen_carbon_ratio
+        oracle = NitrogenCarbonRatioOracle()
     else:
         oracle = Oracle(name=args.oracle)
     optimizer = Optimizer(args=args)
