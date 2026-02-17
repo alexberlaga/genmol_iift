@@ -128,7 +128,8 @@ class Sampler:
             t_step = 1.0 - (i / max(num_steps - 1, 1))
             t = torch.full((x.shape[0],), t_step, device=x.device, dtype=torch.float32)
             mask_positions = x == self.model.mask_index
-            logits = self.model(x, attention_mask, t=t, mask_positions=mask_positions)
+            base_logits = self.model(x, attention_mask, t=t, mask_positions=mask_positions)
+            logits = base_logits
             x_prev = x.clone()
             if gamma and w:
                 x_poor = x.clone()
