@@ -1,0 +1,7 @@
+smiles,score,frag
+NCCN,1.000,[1*]CCN
+NCCCN,0.667,[1*]CCCN
+CCN,0.500,[1*]CN
+c1ncc[nH]1,0.500,[1*]ncc[nH]1
+CCCN(CC)CC,0.143,[1*]CN(CC)CC
+CCCC,0.000,[1*]CCC
