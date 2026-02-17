@@ -29,7 +29,7 @@ import argparse
 import yaml
 from time import time
 from tdc import Oracle
-from scripts.exps.pmo.custom_rewards import nitrogen_carbon_ratio
+from scripts.exps.pmo.custom_rewards import NitrogenCarbonRatioOracle
 
 # https://github.com/wenhao-gao/mol_opt/blob/main/run.py
 def main():
@@ -87,7 +87,7 @@ def main():
         config = yaml.safe_load(open(os.path.join(path_main, args.config)))
     
     if args.oracle == 'nitrogen_carbon_ratio':
-        oracle = nitrogen_carbon_ratio
+        oracle = NitrogenCarbonRatioOracle()
     else:
         oracle = Oracle(name=args.oracle)
     optimizer = Optimizer(args=args)
