@@ -149,6 +149,12 @@ Run the following command to perform goal-directed hit generation:
 ```bash
 python scripts/exps/pmo/run.py -o ${oracle_name}
 ```
+
+For a quick sanity check reward, you can optimize the nitrogen-to-carbon ratio (N/C):
+```bash
+python scripts/exps/pmo/run.py -o nitrogen_carbon_ratio
+```
+This reward increases when generated molecules contain more nitrogen atoms per carbon atom.
 The generated molecules will be saved in `scripts/exps/pmo/main/genmol/results`.
 
 Run the following command to evaluate the result:

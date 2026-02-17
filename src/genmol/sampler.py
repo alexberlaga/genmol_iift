@@ -24,6 +24,7 @@ import itertools
 import pickle
 import torch
 import random
+import numpy as np
 import safe as sf
 from rdkit import Chem
 from genmol.utils.utils_chem import safe_to_smiles, filter_by_substructure, mix_sequences, Slicer
@@ -51,33 +52,84 @@ class Sampler:
         self.pad_index = self.model.tokenizer.pad_token_id
         self.mdlm = self.model.mdlm
         self.mdlm.to_device(self.model.device)
-        self.last_generation_log_probs = None
+        self._logc = 0.0
+        self._logc_stats = []
+
+    def _decode_samples(self, x, fix=True):
+        samples = self.model.tokenizer.batch_decode(x, skip_special_tokens=True)
+        if self.model.config.training.get('use_bracket_safe'):
+            samples = [safe_to_smiles(bracketsafe2safe(s), fix=fix) for s in samples]
+        else:
+            samples = [safe_to_smiles(s, fix=fix) for s in samples]
+        return [sorted(s.split('.'), key=len)[-1] if s else None for s in samples]
+
+    def _apply_reward_accept_reject(self,
+                                    samples,
+                                    reference_samples,
+                                    reward_fn,
+                                    reward_temp,
+                                    log_rnd_discrete,
+                                    logc=None,
+                                    logc_quantile=0.9):
+        if reference_samples is None or reward_fn is None:
+            return samples, torch.full_like(log_rnd_discrete, float('nan'))
+
+        if len(reference_samples) != len(samples):
+            raise ValueError('`reference_samples` must have the same batch size as proposals.')
+
+        logc_eff = self._logc if logc is None else float(logc)
+        accepted = []
+        log_alpha = torch.full_like(log_rnd_discrete, float('-inf'))
+        weighted_scores = []
+
+        for idx, (proposal, reference) in enumerate(zip(samples, reference_samples)):
+            if proposal is None:
+                accepted.append(reference)
+                continue
+
+            reward_proposal = float(reward_fn([proposal])[0])
+            reward_reference = float(reward_fn([reference])[0])
+            reward_delta = reward_proposal - reward_reference
+            log_alpha_i = (reward_delta / reward_temp) + float(log_rnd_discrete[idx]) - logc_eff
+            alpha = min(1.0, np.exp(log_alpha_i))
+            accept = random.random() < alpha
+            accepted.append(proposal if accept else reference)
+            log_alpha[idx] = log_alpha_i
+            weighted_scores.append((reward_delta / reward_temp) + float(log_rnd_discrete[idx]))
+
+        if weighted_scores:
+            self._logc_stats.extend(weighted_scores)
+            self._logc = float(np.quantile(np.asarray(self._logc_stats), logc_quantile))
+        return accepted, log_alpha
         
     @torch.no_grad()
-    def generate(
-        self,
-        x,
-        softmax_temp=1.2,
-        randomness=2,
-        fix=True,
-        gamma=0,
-        w=2,
-        return_log_probs=False,
-        **kwargs,
-    ):
+    def generate(self,
+                 x,
+                 softmax_temp=1.2,
+                 randomness=2,
+                 fix=True,
+                 gamma=0,
+                 w=2,
+                 reward_fn=None,
+                 reward_temp=1.0,
+                 reference_samples=None,
+                 logc=None,
+                 logc_quantile=0.9,
+                 return_details=False,
+                 **kwargs):
         x = x.to(self.model.device)
         num_steps = max(self.mdlm.get_num_steps_confidence(x), 2)
         attention_mask = x != self.pad_index
-
-        token_log_probs = torch.zeros(x.shape[0], device=x.device, dtype=torch.float32)
+        
+        log_rnd_discrete = torch.zeros(x.shape[0], device=x.device)
+        step_transition_logps = []
 
         for i in range(num_steps):
-            prev_x = x.clone()
             t_step = 1.0 - (i / max(num_steps - 1, 1))
             t = torch.full((x.shape[0],), t_step, device=x.device, dtype=torch.float32)
             mask_positions = x == self.model.mask_index
             logits = self.model(x, attention_mask, t=t, mask_positions=mask_positions)
-
+            x_prev = x.clone()
             if gamma and w:
                 x_poor = x.clone()
                 context_tokens = (x_poor[0] != self.model.bos_index).to(int) * \
@@ -95,33 +147,45 @@ class Sampler:
                 logits = w * logits + (1 - w) * logits_poor
 
             x = self.mdlm.step_confidence(logits, x, i, num_steps, softmax_temp, randomness)
+            sampled_idx = (x_prev == self.model.mask_index) & (x != x_prev)
 
-            if return_log_probs:
-                log_probs = torch.log_softmax(logits / softmax_temp, dim=-1)
-                chosen_log_probs = torch.gather(log_probs, dim=-1, index=x.unsqueeze(-1)).squeeze(-1)
-                newly_filled = (prev_x == self.model.mask_index) & (x != self.model.mask_index)
-                token_log_probs += (chosen_log_probs * newly_filled.to(chosen_log_probs.dtype)).sum(dim=-1)
+            step_delta = torch.zeros(x.shape[0], device=x.device)
+            if sampled_idx.any():
+                sampled_rows, sampled_cols = sampled_idx.nonzero(as_tuple=True)
+                sampled_tokens = x[sampled_rows, sampled_cols]
 
-        # decode to SAFE strings
-        decoded_samples = self.model.tokenizer.batch_decode(x, skip_special_tokens=True)
-        # convert to SMILES strings
-        if self.model.config.training.get('use_bracket_safe'):
-            smiles_samples = [safe_to_smiles(bracketsafe2safe(s), fix=fix) for s in decoded_samples]
-        else:
-            smiles_samples = [safe_to_smiles(s, fix=fix) for s in decoded_samples]
+                guided_log_probs = torch.log_softmax(logits / softmax_temp, dim=-1)
+                base_log_probs = torch.log_softmax(base_logits / softmax_temp, dim=-1)
 
-        filtered_samples = []
-        filtered_log_probs = []
-        for i, sample in enumerate(smiles_samples):
-            if sample:
-                filtered_samples.append(sorted(sample.split('.'), key=len)[-1])
-                if return_log_probs:
-                    filtered_log_probs.append(float(token_log_probs[i].item()))
+                guided_token_logps = guided_log_probs[sampled_rows, sampled_cols, sampled_tokens]
+                base_token_logps = base_log_probs[sampled_rows, sampled_cols, sampled_tokens]
+                step_delta.index_add_(0, sampled_rows, guided_token_logps - base_token_logps)
 
-        self.last_generation_log_probs = filtered_log_probs if return_log_probs else None
-        if return_log_probs:
-            return filtered_samples, filtered_log_probs
-        return filtered_samples
+            log_rnd_discrete += step_delta
+            step_transition_logps.append(step_delta.detach().cpu())
+
+        samples = self._decode_samples(x, fix=fix)
+        log_alpha = torch.full_like(log_rnd_discrete, float('nan'))
+        if reward_fn is not None and reference_samples is not None:
+            samples, log_alpha = self._apply_reward_accept_reject(
+                samples,
+                reference_samples,
+                reward_fn,
+                reward_temp,
+                log_rnd_discrete,
+                logc=logc,
+                logc_quantile=logc_quantile,
+            )
+
+        samples = [s for s in samples if s]
+        if return_details:
+            return samples, {
+                'log_rnd_discrete': log_rnd_discrete.detach().cpu(),
+                'step_log_rnd_discrete': step_transition_logps,
+                'log_alpha': log_alpha.detach().cpu(),
+                'logc': self._logc,
+            }
+        return samples
 
     def _insert_mask(self, x, num_samples, min_add_len=18, **kwargs):
         with open(os.path.join(ROOT_DIR, 'data/len.pk'), 'rb') as f:
@@ -240,7 +304,12 @@ class Sampler:
         x = torch.hstack([x[:, :mask_start_idx],
                           torch.full((1, num_insert_mask), self.model.mask_index),
                           x[:, mask_end_idx:]])
-        samples = self.generate(x, **kwargs)
+        reward_fn = kwargs.get('reward_fn', None)
+        if reward_fn is not None:
+            kwargs['reference_samples'] = [smiles]
+            samples = self.generate(x, return_details=False, **kwargs)
+        else:
+            samples = self.generate(x, **kwargs)
         if samples:
             return samples[0]
         return smiles
