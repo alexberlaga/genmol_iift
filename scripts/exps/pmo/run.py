@@ -23,6 +23,7 @@ import yaml
 from time import time
 from tdc import Oracle
 from scripts.exps.pmo.main.genmol.run import GenMol_Optimizer as Optimizer
+from scripts.exps.pmo.custom_rewards import nitrogen_carbon_ratio
 
 # https://github.com/wenhao-gao/mol_opt/blob/main/run.py
 def main():
@@ -48,6 +49,7 @@ def main():
                                  'median1',
                                  'median2',
                                  'mestranol_similarity',
+                                 'nitrogen_carbon_ratio',
                                  'osimertinib_mpo',
                                  'perindopril_mpo',
                                  'qed',
@@ -77,7 +79,10 @@ def main():
     except:
         config = yaml.safe_load(open(os.path.join(path_main, args.config)))
     
-    oracle = Oracle(name=args.oracle)
+    if args.oracle == 'nitrogen_carbon_ratio':
+        oracle = nitrogen_carbon_ratio
+    else:
+        oracle = Oracle(name=args.oracle)
     optimizer = Optimizer(args=args)
 
     print('seed', args.seed)
