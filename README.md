@@ -150,7 +150,12 @@ Run the following command to perform goal-directed hit generation:
 python scripts/exps/pmo/run.py -o ${oracle_name}
 ```
 
-For a quick sanity check reward, you can optimize the nitrogen-to-carbon ratio (N/C):
+For a quick sanity check reward, you can optimize the nitrogen-to-carbon ratio (N/C).
+First build the vocabulary from your own molecule CSV:
+```bash
+python scripts/exps/pmo/build_nitrogen_carbon_vocab.py --input_csv data/zinc250k.csv
+```
+Then run PMO with:
 ```bash
 python scripts/exps/pmo/run.py -o nitrogen_carbon_ratio
 ```
