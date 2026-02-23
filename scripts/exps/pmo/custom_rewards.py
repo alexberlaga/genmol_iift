@@ -1,10 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-try:
-    from rdkit import Chem
-except ModuleNotFoundError:  # pragma: no cover - fallback for lightweight test environments
-    Chem = None
+from rdkit import Chem
 
 
 def _fallback_atom_counts(smiles: str) -> tuple[int, int]:
@@ -53,22 +50,6 @@ def nitrogen_carbon_ratio(smiles: str) -> float:
         return 0.0
 
     return nitrogen_count / carbon_count
-
-
-class NitrogenCarbonRatioOracle:
-    """Minimal oracle interface compatible with PMO optimizers.
-
-    Mirrors the behavior expected by ``BaseOptimizer.optimize`` (``name``)
-    and ``Oracle.assign_evaluator``/``score_smi`` (callable evaluator).
-    """
-
-    def __init__(self):
-        self.name = "nitrogen_carbon_ratio"
-
-    def __call__(self, smiles):
-        if isinstance(smiles, list):
-            return [nitrogen_carbon_ratio(smi) for smi in smiles]
-        return nitrogen_carbon_ratio(smiles)
 
 
 def per_round_average(scores: list[float], round_size: int) -> list[float]:

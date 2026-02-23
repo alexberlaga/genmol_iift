@@ -30,17 +30,60 @@ from rdkit import Chem
 from genmol.utils.utils_chem import safe_to_smiles, filter_by_substructure, mix_sequences, Slicer
 from genmol.utils.bracket_safe_converter import BracketSAFEConverter, bracketsafe2safe
 from genmol.model import GenMol
+import omegaconf
+import copy
 
+omegaconf.OmegaConf.register_new_resolver('cwd', os.getcwd)
+omegaconf.OmegaConf.register_new_resolver('device_count', torch.cuda.device_count)
+omegaconf.OmegaConf.register_new_resolver("eval", eval, replace=True)
+omegaconf.OmegaConf.register_new_resolver("div_up", lambda x, y: (x + y - 1) // y, replace=True)
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
 
 
 def load_model_from_path(path):
-    model = GenMol.load_from_checkpoint(path)
+    ckpt = torch.load(path, map_location="cpu", weights_only=False)
+
+    hp = ckpt.get("hyper_parameters", {})
+    cfg = hp.get("config", None)
+    if cfg is None:
+        raise ValueError("Checkpoint missing hyper_parameters['config'].")
+
+    # cfg may be DictConfig already; turn into dict for editing
+    if isinstance(cfg, omegaconf.DictConfig):
+        cfg = omegaconf.OmegaConf.to_container(cfg, resolve=True)
+    cfg = copy.deepcopy(cfg)
+
+    # inject guidance defaults (editing dict) ...
+    if cfg.get("guidance") is None:
+        cfg["guidance"] = {}
+    cfg["guidance"]["enabled"] = True
+    cfg["guidance"].setdefault("input_type", "hidden_states")
+    cfg["guidance"].setdefault("hidden_dim", 512)
+    cfg["guidance"].setdefault("time_embed_dim", 64)
+    cfg["guidance"].setdefault("nblocks", 4)
+    cfg["guidance"].setdefault("rank", 64)
+    cfg["guidance"].setdefault("dropout", 0.1)
+    cfg["guidance"].setdefault("max_period", 10000)
+
+    cfg.setdefault("training", {})
+    cfg["training"].setdefault("freeze_backbone", False)
+    cfg["training"].setdefault("global_mean_loss", False)
+
+    # IMPORTANT: convert back to DictConfig for GenMol.__init__
+    cfg = omegaconf.OmegaConf.create(cfg)
+
+    model = GenMol.load_from_checkpoint(path, config=cfg, strict=False)
+
     model.backbone.eval()
     if model.ema:
         model.ema.store(itertools.chain(model.backbone.parameters()))
         model.ema.copy_to(itertools.chain(model.backbone.parameters()))
+
+    # sanity
+    if model.guidance_head is None:
+        raise RuntimeError("guidance_head is None even after forcing guidance.enabled=True")
+
     return model
 
 
@@ -52,6 +95,7 @@ class Sampler:
         self.pad_index = self.model.tokenizer.pad_token_id
         self.mdlm = self.model.mdlm
         self.mdlm.to_device(self.model.device)
+        self.control = None  # learned logit controller for IIFT
         self._logc = 0.0
         self._logc_stats = []
 
@@ -63,45 +107,6 @@ class Sampler:
             samples = [safe_to_smiles(s, fix=fix) for s in samples]
         return [sorted(s.split('.'), key=len)[-1] if s else None for s in samples]
 
-    def _apply_reward_accept_reject(self,
-                                    samples,
-                                    reference_samples,
-                                    reward_fn,
-                                    reward_temp,
-                                    log_rnd_discrete,
-                                    logc=None,
-                                    logc_quantile=0.9):
-        if reference_samples is None or reward_fn is None:
-            return samples, torch.full_like(log_rnd_discrete, float('nan'))
-
-        if len(reference_samples) != len(samples):
-            raise ValueError('`reference_samples` must have the same batch size as proposals.')
-
-        logc_eff = self._logc if logc is None else float(logc)
-        accepted = []
-        log_alpha = torch.full_like(log_rnd_discrete, float('-inf'))
-        weighted_scores = []
-
-        for idx, (proposal, reference) in enumerate(zip(samples, reference_samples)):
-            if proposal is None:
-                accepted.append(reference)
-                continue
-
-            reward_proposal = float(reward_fn([proposal])[0])
-            reward_reference = float(reward_fn([reference])[0])
-            reward_delta = reward_proposal - reward_reference
-            log_alpha_i = (reward_delta / reward_temp) + float(log_rnd_discrete[idx]) - logc_eff
-            alpha = min(1.0, np.exp(log_alpha_i))
-            accept = random.random() < alpha
-            accepted.append(proposal if accept else reference)
-            log_alpha[idx] = log_alpha_i
-            weighted_scores.append((reward_delta / reward_temp) + float(log_rnd_discrete[idx]))
-
-        if weighted_scores:
-            self._logc_stats.extend(weighted_scores)
-            self._logc = float(np.quantile(np.asarray(self._logc_stats), logc_quantile))
-        return accepted, log_alpha
-        
     @torch.no_grad()
     def generate(self,
                  x,
@@ -113,8 +118,6 @@ class Sampler:
                  reward_fn=None,
                  reward_temp=1.0,
                  reference_samples=None,
-                 logc=None,
-                 logc_quantile=0.9,
                  return_details=False,
                  **kwargs):
         x = x.to(self.model.device)
@@ -128,8 +131,19 @@ class Sampler:
             t_step = 1.0 - (i / max(num_steps - 1, 1))
             t = torch.full((x.shape[0],), t_step, device=x.device, dtype=torch.float32)
             mask_positions = x == self.model.mask_index
-            base_logits = self.model(x, attention_mask, t=t, mask_positions=mask_positions)
-            logits = base_logits
+            # --- BASE (unguided) logits: backbone only ---
+            with torch.amp.autocast('cuda', dtype=torch.float32):
+                outputs = self.model.backbone(
+                    x,
+                    attention_mask,
+                    output_hidden_states=self.model.use_guidance and self.model.guidance_input_type == "hidden_states",
+                )
+            base_logits = outputs["logits"]
+            hidden_states = outputs.hidden_states[-1] if outputs.hidden_states is not None else None
+            
+            # --- GUIDED logits: apply guidance head on top of base ---
+            logits = self.model._apply_guidance(base_logits, hidden_states, t, mask_positions=mask_positions)
+
             x_prev = x.clone()
             if gamma and w:
                 x_poor = x.clone()
@@ -166,26 +180,17 @@ class Sampler:
             step_transition_logps.append(step_delta.detach().cpu())
 
         samples = self._decode_samples(x, fix=fix)
-        log_alpha = torch.full_like(log_rnd_discrete, float('nan'))
-        if reward_fn is not None and reference_samples is not None:
-            samples, log_alpha = self._apply_reward_accept_reject(
-                samples,
-                reference_samples,
-                reward_fn,
-                reward_temp,
-                log_rnd_discrete,
-                logc=logc,
-                logc_quantile=logc_quantile,
-            )
+        is_valid = torch.tensor([s is not None and len(s) > 0 for s in samples], device=x.device)
 
-        samples = [s for s in samples if s]
         if return_details:
-            return samples, {
+            details = {
+                'is_valid': is_valid.detach().cpu(),
                 'log_rnd_discrete': log_rnd_discrete.detach().cpu(),
                 'step_log_rnd_discrete': step_transition_logps,
-                'log_alpha': log_alpha.detach().cpu(),
                 'logc': self._logc,
+                'x_final': x.detach().cpu(), 
             }
+            return samples, details
         return samples
 
     def _insert_mask(self, x, num_samples, min_add_len=18, **kwargs):
@@ -199,9 +204,17 @@ class Sampler:
             x_new.append(torch.hstack([x[:-1],
                                       torch.full((add_seq_len,), self.model.mask_index),
                                       x[-1:]]))
-        pad_len = max([len(xx) for xx in x_new])
-        x_new = [torch.hstack([xx,torch.full((pad_len - len(xx),), self.pad_index)]) for xx in x_new]
-        return torch.stack(x_new)
+        pad_len = int(self.model.config.model.length)  # canonical training length (e.g. 256)
+
+        x_new_fixed = []
+        for xx in x_new:
+            if len(xx) < pad_len:
+                xx = torch.hstack([xx, torch.full((pad_len - len(xx),), self.pad_index)])
+            else:
+                xx = xx[:pad_len]
+            x_new_fixed.append(xx)
+        
+        return torch.stack(x_new_fixed)
     
     @torch.no_grad()
     def de_novo_generation(self, num_samples=1, softmax_temp=0.8, randomness=0.5, min_add_len=40, **kwargs):
@@ -305,12 +318,5 @@ class Sampler:
         x = torch.hstack([x[:, :mask_start_idx],
                           torch.full((1, num_insert_mask), self.model.mask_index),
                           x[:, mask_end_idx:]])
-        reward_fn = kwargs.get('reward_fn', None)
-        if reward_fn is not None:
-            kwargs['reference_samples'] = [smiles]
-            samples = self.generate(x, return_details=False, **kwargs)
-        else:
-            samples = self.generate(x, **kwargs)
-        if samples:
-            return samples[0]
+        samples = self.generate(x, **kwargs)
         return smiles

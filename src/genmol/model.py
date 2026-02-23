@@ -27,7 +27,7 @@ from bionemo.moco.schedules.noise.continuous_noise_transforms import LogLinearEx
 from bionemo.moco.distributions.prior import DiscreteMaskedPrior
 
 from genmol.utils.ema import ExponentialMovingAverage
-from genmol.iift import GuidanceHead
+from genmol.iift.genmol_control import GenMolControlHead
 from genmol.utils.utils_data import get_tokenizer
 from genmol.utils.utils_save import clean_checkpoint, fast_forward_info
 
@@ -50,12 +50,15 @@ class GenMol(L.LightningModule):
         if self.use_guidance:
             guidance_input = guidance_cfg.get('input_type', 'hidden_states')
             guidance_in_dim = self.config.model.hidden_size if guidance_input == 'hidden_states' else self.tokenizer.vocab_size
-            self.guidance_head = GuidanceHead(
+            self.guidance_head = GenMolControlHead(
                 input_dim=guidance_in_dim,
                 vocab_size=self.tokenizer.vocab_size,
                 hidden_dim=guidance_cfg.get('hidden_dim', 512),
                 time_embed_dim=guidance_cfg.get('time_embed_dim', 64),
+                nblocks=guidance_cfg.get('nblocks', 4),
+                rank=guidance_cfg.get('rank', 64),
                 dropout=guidance_cfg.get('dropout', 0.1),
+                max_period=guidance_cfg.get('max_period', 10000),
             )
             self.guidance_input_type = guidance_input
 
