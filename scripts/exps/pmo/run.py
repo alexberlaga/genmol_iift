@@ -29,7 +29,6 @@ import argparse
 import yaml
 from time import time
 from tdc import Oracle
-from scripts.exps.pmo.custom_rewards import NitrogenCarbonRatioOracle
 
 # https://github.com/wenhao-gao/mol_opt/blob/main/run.py
 def main():
@@ -41,6 +40,11 @@ def main():
     parser.add_argument('--max_oracle_calls', type=int, default=10000)
     parser.add_argument('--freq_log', type=int, default=100)
     parser.add_argument('-s', '--seed', type=int, default=1)
+    # in main() argument parser
+    parser.add_argument("--model_path", type=str, required=True,
+                        help="Path to base GenMol Lightning checkpoint (.ckpt)")
+    parser.add_argument("--control_path", type=str, default=None,
+                    help="Path to IIFT control head weights (.pt). If set, PMO samples from IIFT-corrected distribution.")
     parser.add_argument('-o', '--oracle', default='albuterol_similarity',
                         choices=['albuterol_similarity',
                                  'amlodipine_mpo',
@@ -91,6 +95,7 @@ def main():
     else:
         oracle = Oracle(name=args.oracle)
     optimizer = Optimizer(args=args)
+
 
     print('seed', args.seed)
     optimizer.optimize(oracle=oracle, config=config, seed=args.seed)

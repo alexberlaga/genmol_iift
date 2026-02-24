@@ -103,6 +103,7 @@ class GenMolOpt():
                 smiles = self.sampler.mask_modification(smiles, gamma=self.args.gamma)
                 if smiles is not None:
                     smiles = max(smiles.split('.'), key=len)    # get the largest
+            if smiles is None: continue
             if self.args.min_mol_size <= Chem.MolFromSmiles(smiles).GetNumAtoms() <= self.args.max_mol_size:
                 return smiles
 
