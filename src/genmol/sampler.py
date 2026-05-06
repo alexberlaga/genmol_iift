@@ -30,6 +30,7 @@ from rdkit import Chem
 from genmol.utils.utils_chem import safe_to_smiles, filter_by_substructure, mix_sequences, Slicer
 from genmol.utils.bracket_safe_converter import BracketSAFEConverter, bracketsafe2safe
 from genmol.model import GenMol
+
 import omegaconf
 import copy
 
@@ -48,6 +49,9 @@ def load_model_from_path(path):
     cfg = hp.get("config", None)
     if cfg is None:
         raise ValueError("Checkpoint missing hyper_parameters['config'].")
+    # inference does not need this Lightning training field
+    if "trainer" in cfg:
+        cfg.trainer.accumulate_grad_batches = 1
 
     # cfg may be DictConfig already; turn into dict for editing
     if isinstance(cfg, omegaconf.DictConfig):
@@ -140,7 +144,6 @@ class Sampler:
                 )
             base_logits = outputs["logits"]
             hidden_states = outputs.hidden_states[-1] if outputs.hidden_states is not None else None
-            
             # --- GUIDED logits: apply guidance head on top of base ---
             logits = self.model._apply_guidance(base_logits, hidden_states, t, mask_positions=mask_positions)
 
@@ -313,10 +316,13 @@ class Sampler:
         mask_start_idx = special_token_idx[frag_idx] + 1
         mask_end_idx = special_token_idx[frag_idx + 1]
         num_insert_mask = random.randint(5, 15)
+        # num_insert_mask = random.randint(1, 6)   # instead of 5–15
         num_insert_mask = min(num_insert_mask,
                               self.model.config.model.max_position_embeddings - x.shape[-1] + mask_end_idx - mask_start_idx)
         x = torch.hstack([x[:, :mask_start_idx],
                           torch.full((1, num_insert_mask), self.model.mask_index),
                           x[:, mask_end_idx:]])
         samples = self.generate(x, **kwargs)
+        if samples:
+            return samples[0]
         return smiles
