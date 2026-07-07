@@ -16,10 +16,11 @@ dependencies:
     - omegaconf==2.3.0
     - pandas==2.1.0
     - numpy==1.26.4
-    - transformers==4.56.2
+    - git+https://github.com/alexberlaga/transformers.git
     - wandb==0.13.5
     - safe-mol
     - PyTDC==0.4.1
     - easydict
     - openbabel-wheel
     - bionemo-moco
+    - git+https://github.com/alexberlaga/astartes.git

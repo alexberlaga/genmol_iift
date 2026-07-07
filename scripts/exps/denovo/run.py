@@ -13,18 +13,23 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-
+import sklearn
 import os, sys
 sys.path.append(os.path.realpath("."))
-
+from genmol.utils.hf_setup import configure_hf_offline_mode
+configure_hf_offline_mode(["datamol-io/safe-gpt"])
 import argparse
 import yaml
 from time import time
 import pandas as pd
 from tdc import Oracle, Evaluator
 import torch
+import gc
+import math
 
 from genmol.sampler import Sampler
+
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
@@ -37,10 +42,14 @@ if __name__ == "__main__":
     cfg = yaml.safe_load(open(os.path.join(os.path.dirname(os.path.realpath(__file__)), args.config)))
 
     num_samples = cfg["num_samples"]
+
+    # ── batch size: CLI flag → cfg key → full num_samples (original behaviour) ──
+    batch_size = 128
+    num_batches = math.ceil(num_samples / batch_size)
+
     evaluator = Evaluator("diversity")
     oracle_qed = Oracle("qed")
     oracle_sa = Oracle("sa")
-
     sampler = Sampler(cfg["model_path"])
 
     # --- LOAD GUIDANCE HEAD ---
@@ -53,20 +62,38 @@ if __name__ == "__main__":
         sampler.model.guidance_head.eval()
 
     t_start = time()
-    samples = sampler.de_novo_generation(
-        num_samples,
-        softmax_temp=cfg["softmax_temp"],
-        randomness=cfg["randomness"],
-        min_add_len=cfg["min_add_len"],
-    )
-    valid_samples = [s for s in samples if s]
+
+    # ── BATCHED GENERATION ───────────────────────────────────────────────────
+    all_samples: list[str] = []
+    t_start = time()
+
+    for batch_idx in range(num_batches):
+        # Last batch may be smaller so we never exceed num_samples total
+        this_batch = min(batch_size, num_samples - len(all_samples))
+        print(f"[Batch {batch_idx + 1}/{num_batches}] Generating {this_batch} samples …")
+
+        batch_samples = sampler.de_novo_generation(
+            this_batch,
+            softmax_temp=cfg["softmax_temp"],
+            randomness=cfg["randomness"],
+            min_add_len=cfg["min_add_len"],
+        )
+        all_samples.extend(batch_samples)
+
+        # Free GPU/CPU memory between batches
+        torch.cuda.empty_cache()
+        gc.collect()
+
+    print(f"Generation finished in {time() - t_start:.1f}s")
+
+    valid_samples = [s for s in all_samples if s]
     df = pd.DataFrame({"smiles": valid_samples, "qed": oracle_qed(valid_samples), "sa": oracle_sa(valid_samples)})
     os.makedirs(os.path.dirname(args.out), exist_ok=True)
     df.to_csv(args.out, index=False)
 
     print(f"Validity:\t{len(df['smiles']) / num_samples}")
     df_u = df.drop_duplicates("smiles")
-    print(f"Uniqueness:\t{len(df_u['smiles']) / len(samples)}")
+    print(f"Uniqueness:\t{len(df_u['smiles']) / len(all_samples)}")
     print(f"Diversity:\t{evaluator(df_u['smiles'])}")
     df_q = df_u[(df_u["qed"] >= 0.6) & (df_u["sa"] <= 4)]
     print(f"Quality:\t{len(df_q) / num_samples}")

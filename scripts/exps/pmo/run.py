@@ -1,3 +1,4 @@
+
 # SPDX-FileCopyrightText: Copyright (c) 2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 #
@@ -13,10 +14,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-
+import sklearn
 import os
 import sys
-
+from genmol.utils.hf_setup import configure_hf_offline_mode
+configure_hf_offline_mode(["datamol-io/safe-gpt"])
 REPO_ROOT = os.path.realpath(os.path.join(os.path.dirname(__file__), '..', '..', '..'))
 SRC_ROOT = os.path.join(REPO_ROOT, 'src')
 
@@ -29,6 +31,7 @@ import argparse
 import yaml
 from time import time
 from tdc import Oracle
+import torch
 
 # https://github.com/wenhao-gao/mol_opt/blob/main/run.py
 def main():
@@ -71,15 +74,17 @@ def main():
                                  'valsartan_smarts',
                                  'zaleplon_mpo'])
     args = parser.parse_args()
-    
+
     path_main = os.path.dirname(os.path.realpath(__file__))
     path_main = os.path.join(path_main, 'main/genmol')
     sys.path.append(path_main)
     from scripts.exps.pmo.main.genmol.run import GenMol_Optimizer as Optimizer
-    
+    from genmol.sampler import Sampler
+
+
     if args.output_dir is None:
         args.output_dir = os.path.join(path_main, "results")
-    
+
     if not os.path.exists(args.output_dir):
         os.mkdir(args.output_dir)
 
@@ -89,15 +94,21 @@ def main():
         config = yaml.safe_load(open(args.config))
     except:
         config = yaml.safe_load(open(os.path.join(path_main, args.config)))
-    
-    if args.oracle == 'nitrogen_carbon_ratio':
-        oracle = NitrogenCarbonRatioOracle()
-    else:
-        oracle = Oracle(name=args.oracle)
-    optimizer = Optimizer(args=args)
 
+    oracle = Oracle(name=args.oracle)
+    sampler = Sampler(config["model_path"])
 
-    print('seed', args.seed)
+    # --- LOAD GUIDANCE HEAD (same as denovo) ---
+    if args.control_path is not None:
+        if sampler.model.guidance_head is None:
+            raise ValueError("Model has no guidance_head. Enable guidance.enabled=true when training base model.")
+        sd = torch.load(args.control_path, map_location="cpu")
+        sampler.model.guidance_head.load_state_dict(sd, strict=True)
+        sampler.model.use_guidance = True
+        sampler.model.guidance_head.eval()
+        print('using control path')
+
+    optimizer = Optimizer(args=args, sampler=sampler)   # <-- requires tiny change to Optimizer __init__
     optimizer.optimize(oracle=oracle, config=config, seed=args.seed)
 
     end_time = time()

@@ -53,6 +53,7 @@ model:
   type_vocab_size: 2
   use_cache: True
   vocab_size: 1880
+  length: 128
 
 noise:
   type: loglinear
@@ -84,3 +85,23 @@ callback:
   auto_insert_metric_name: False
   enable_version_counter: False
   every_n_train_steps: 5000
+
+iift:
+  ckpt_path: null          # optional; if null uses get_last_checkpoint(callback.dirpath)
+  device: cuda
+  lr: 1e-4
+  num_steps: 50
+  buffer_size: 256
+  inner_iter: 60
+  inner_batch_size: 128
+  batch_size: 64
+  min_add_len: 40
+  softmax_temp: 1.2
+  randomness: 2.0
+  temperature: 0.03
+  only_reward: false
+  ess_threshold: 0.95
+  min_keep_rate: 0.1
+  max_keep_rate: 1.0
+  out_dir: iift_runs
+  oracle: nitrogen_carbon_ratio

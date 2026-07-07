@@ -26,26 +26,35 @@ from scripts.exps.pmo.main.optimizer import BaseOptimizer
 from genmol.sampler import Sampler
 from genmol.utils.utils_chem import cut
 
+from genmol.iift.rewards import reward_fn, get_oracle
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
 
 
 class GenMol_Optimizer(BaseOptimizer):
-    def __init__(self, args=None):
+    def __init__(self, args=None, sampler=None):
         super().__init__(args)
         self.model_name = 'GenMol'
         self.oracle_name = self.args.oracle
+        self.sampler = sampler
+        if self.sampler is None:
+            # fallback to old behavior if someone doesn't pass sampler
+            # (keep this so you don't break other scripts)
+            print('No sampler passed. Creating one of my own')
+            self.sampler = Sampler(self.args.model_path)  # or config["model_path"] if that's how it worked
     
     def _optimize(self, oracle, config):
         self.oracle.assign_evaluator(oracle)
         config = EasyDict(config)
         config.seed = self.args.seed
         config.oracle_name = self.args.oracle
-        GenMolOpt(config, self.oracle).run()
+        config.output_dir = self.args.output_dir
+        config.control_path = self.args.control_path
+        GenMolOpt(config, self.oracle, sampler=self.sampler).run()
 
 
 class GenMolOpt():
-    def __init__(self, args, oracle):
+    def __init__(self, args, oracle, sampler=None):
         super().__init__()
         # control hyperparameters
         if args.oracle_name in {'albuterol_similarity',
@@ -60,12 +69,16 @@ class GenMolOpt():
 
         self.args = args
         self.oracle = oracle
-        self.sampler = Sampler(args.model_path)
+        self.sampler = sampler if sampler is not None else Sampler(args.model_path)
         
         self.set_initial_population()
         self.iter = 0
-        
-        self.fname = f'main/genmol/results/{args.oracle_name}_{args.seed}.csv'
+        os.makedirs(os.path.join(ROOT_DIR, self.args.output_dir), exist_ok=True)
+
+        if args.control_path is None:
+            self.fname = f'{args.output_dir}/{args.oracle_name}_{args.seed}.csv'
+        else:
+            self.fname = f'{args.output_dir}/{args.oracle_name}_{args.seed}_controlled.csv'
         print(f'\033[92m{self.fname}\033[0m')
     
     def set_initial_population(self):
@@ -101,10 +114,13 @@ class GenMolOpt():
             if smiles is None: continue
             if self.iter > self.args.warmup:
                 smiles = self.sampler.mask_modification(smiles, gamma=self.args.gamma)
+                # print(r_after - r_before)
                 if smiles is not None:
                     smiles = max(smiles.split('.'), key=len)    # get the largest
             if smiles is None: continue
-            if self.args.min_mol_size <= Chem.MolFromSmiles(smiles).GetNumAtoms() <= self.args.max_mol_size:
+            mol_ = Chem.MolFromSmiles(smiles)
+            if mol_ is None: continue
+            if self.args.min_mol_size <= mol_.GetNumAtoms() <= self.args.max_mol_size:
                 return smiles
 
     def record(self, smiles, prop):

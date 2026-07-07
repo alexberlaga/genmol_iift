@@ -7,10 +7,13 @@ from rdkit import Chem  # type: ignore
 import numpy as np
 import pandas as pd
 import csv
+import os
 import subprocess
 import tempfile
 from pathlib import Path
 import logging
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
 
 # Set the lightning logger to ERROR to hide INFO/Warning messages
 logging.getLogger("pytorch_lightning").setLevel(logging.ERROR)
@@ -427,7 +430,7 @@ def make_admet_oracle(
     return oracle
 
 def make_chemprop_tox_oracle(
-    model_path: str = "/project2/andrewferguson/berlaga/genmol_iift/tox_oracle_chemprop_stable/replicate_2/model_4/best.pt",
+    model_path: str | None = None,
     nontox=True,
     eps=1e-12
 ):
@@ -448,6 +451,11 @@ def make_chemprop_tox_oracle(
 
     from chemprop import data, featurizers, models, utils
 
+    if model_path is None:
+        model_path = os.environ.get(
+            "GENMOL_CHEMPROP_MODEL",
+            str(REPO_ROOT / "tox_oracle_chemprop_stable" / "replicate_2" / "model_4" / "best.pt"),
+        )
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
@@ -506,7 +514,7 @@ def make_chemprop_tox_oracle(
     return oracle
 
 def make_aizynth_synth_oracle(
-    config_path: str = "/project2/andrewferguson/berlaga/genmol_iift/aizynth/config.yml",
+    config_path: str | None = None,
     stock_name: str = "zinc",
     expansion_policy: str = "uspto",
     filter_policy: Optional[str] = "uspto",
@@ -538,6 +546,9 @@ def make_aizynth_synth_oracle(
       - This keeps one AiZynthFinder instance alive inside the closure.
     """
     from aizynthfinder.aizynthfinder import AiZynthFinder
+
+    if config_path is None:
+        config_path = os.environ.get("GENMOL_AIZYNTH_CONFIG", str(REPO_ROOT / "aizynth" / "config.yml"))
 
     finder = AiZynthFinder(configfile=str(config_path))
     finder.stock.select(stock_name)

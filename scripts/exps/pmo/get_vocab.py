@@ -21,11 +21,13 @@ import pandas as pd
 from tdc import Oracle
 from genmol.utils.utils_chem import cut
 from rdkit import Chem, RDLogger
+from tqdm import tqdm
 RDLogger.DisableLog('rdApp.*')
 
 
 if __name__ == '__main__':
-    props = ['albuterol_similarity',
+    props = [
+              'albuterol_similarity',
              'amlodipine_mpo',
              'celecoxib_rediscovery',
              'deco_hop',
@@ -47,7 +49,8 @@ if __name__ == '__main__':
              'thiothixene_rediscovery',
              'troglitazone_rediscovery',
              'valsartan_smarts',
-             'zaleplon_mpo']
+             'zaleplon_mpo'
+    ]
     
     df = pd.read_csv('data/zinc250k.csv')
 
@@ -75,7 +78,7 @@ if __name__ == '__main__':
     if not os.path.exists(foldername):
         os.mkdir(foldername)
 
-    for prop in props:
+    for prop in tqdm(props):
         for k in frag2score[prop]:
             # mean property value of the fragment
             frag2score[prop][k] /= frag2cnt[k]

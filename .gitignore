@@ -1,5 +1,7 @@
 # Byte-compiled / optimized / DLL files
 __pycache__/
+*.py[cod]
+.ipynb_checkpoints/
 
 # Distribution / packaging
 .Python
@@ -20,4 +22,60 @@ share/python-wheels/
 .installed.cfg
 *.egg
 MANIFEST
+
+# Local notebooks and scratch files
+*.ipynb
+untitled.txt
+temp_*
+after_*
+probe_molecule.sdf
+test.csv
+*_results.csv
+*_runs.csv
+lead_high_scoring_smiles.csv
+aizynth_search_times_gm4.csv
+zynth_*.csv
+
+# Model checkpoints and generated experiment outputs
 model.ckpt
+*.ckpt
+*.pt
+checkpoints/
+ckpt/
+out_files/
+oracle/
+!oracle/fpscores.pkl
+scripts/exps/lead/results/
+scripts/exps/lead/analysis/
+scripts/exps/lead/debug_pdbs/
+scripts/exps/lead/docking/tmp/
+scripts/exps/lead/docking/notebooks/
+scripts/exps/lead/docking/rbfe/
+scripts/exps/lead/docking/sdf_files/
+scripts/exps/pmo/main/genmol/results/
+scripts/exps/pmo/pmo_runs*/
+scripts/exps/pmo/old/
+scripts/hybrid_results/
+scripts/hybrid_lead_results/
+scripts/hybrid_pmo_results/
+scripts/lead_set_comparisons/
+scripts/motif_enrichment_comparison_all_cached_hits/
+scripts/property_pass_comparison_all*/
+scripts/synth_filter_comparison_all_cached_hits/
+dist_synth/
+old/
+old_pmo_analysis/
+old_pmo_runs*/
+old_tox_oracle_chemprop_stable/
+oracle_tox_chemprop*/
+tox_oracle_chemprop*/
+tox_predictor/
+chemprop_training/
+aizynth/
+
+# Large optional data/model assets; download or regenerate as documented.
+data/zinc250k.csv
+*.parquet
+*.dcd
+*.onnx
+*.hdf5

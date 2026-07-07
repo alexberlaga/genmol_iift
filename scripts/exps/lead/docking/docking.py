@@ -31,49 +31,58 @@ from multiprocessing import Process
 from multiprocessing import Queue
 import subprocess
 from openbabel import pybel
+import json
+from pathlib import Path
 
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 
 
 class DockingVina(object):
-    def __init__(self, target):
+    def __init__(self, target, high_fidelity=True):
         super().__init__()
 
-        if target == 'fa7':
-            self.box_center = (10.131, 41.879, 32.097)
-            self.box_size = (20.673, 20.198, 21.362)
-        elif target == 'parp1':
-            self.box_center = (26.413, 11.282, 27.238)
-            self.box_size = (18.521, 17.479, 19.995)
-        elif target == '5ht1b':
-            self.box_center = (-26.602, 5.277, 17.898)
-            self.box_size = (22.5, 22.5, 22.5)
-        elif target == 'jak2':
-            self.box_center = (114.758, 65.496, 11.345)
-            self.box_size= (19.033, 17.929, 20.283)
-        elif target == 'braf':
-            self.box_center = (84.194, 6.949, -7.081)
-            self.box_size = (22.032, 19.211, 14.106)
-        
+        config_path = Path(__file__).resolve().parent / "vina_boxes.json"
+        with open(config_path, "r") as f:
+            box_config = json.load(f)
+
+        if target not in box_config:
+            raise ValueError(f"Unknown target '{target}'. Available targets: {sorted(box_config)}")
+
+        self.box_center = tuple(box_config[target]["box_center"])
+        self.box_size = tuple(box_config[target]["box_size"])
+
         self.vina_program = os.path.join(ROOT_DIR, 'docking/qvina02')
         self.receptor_file = os.path.join(ROOT_DIR, f'docking/{target}.pdbqt')
-        self.exhaustiveness = 1
-        self.num_sub_proc = 10
-        self.num_cpu_dock = 5
-        self.num_modes = 10
-        self.timeout_gen3d = 30
-        self.timeout_dock = 100
+        self.high_fidelity = high_fidelity
+
+        if self.high_fidelity:
+            self.exhaustiveness = 8
+            self.num_sub_proc = 6
+            self.num_cpu_dock = 2
+            self.num_modes = 20
+            self.energy_range = 4
+            self.timeout_gen3d = 60
+            self.timeout_dock = 300
+        else:
+            self.exhaustiveness = 1
+            self.num_sub_proc = 10
+            self.num_cpu_dock = 5
+            self.num_modes = 10
+            self.energy_range = 3
+            self.timeout_gen3d = 30
+            self.timeout_dock = 100
 
         i = 0
         while True:
             tmp_dir = os.path.join(ROOT_DIR, f'docking/tmp/tmp{i}')
-            if not os.path.exists(tmp_dir):
-                print(f'Docking tmp dir: {tmp_dir}')
+            try:
                 os.makedirs(tmp_dir)
+                print(f'Docking tmp dir: {tmp_dir}')
                 self.temp_dir = tmp_dir
                 break
-            i += 1
+            except FileExistsError:
+                i += 1
 
     def gen_3d(self, smi, ligand_mol_file):
         """
@@ -179,7 +188,7 @@ class DockingVina(object):
                 continue
             if len(affinity_list)==0:
                 affinity_list.append(99.9)
-            
+
             affinity = affinity_list[0]
             return_dict[idx] = affinity
 
@@ -215,7 +224,7 @@ class DockingVina(object):
             affinity = return_dict[key]
             affinity_list += [affinity]
         return affinity_list
-    
+
     def __del__(self):
         if os.path.exists(self.temp_dir):
             rmtree(self.temp_dir)
