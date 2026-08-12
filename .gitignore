@@ -51,7 +51,9 @@ scripts/exps/lead/debug_pdbs/
 scripts/exps/lead/docking/tmp/
 scripts/exps/lead/docking/notebooks/
 scripts/exps/lead/docking/rbfe/
-scripts/exps/lead/docking/sdf_files/
+scripts/exps/lead/docking/sdf_files/*
+!scripts/exps/lead/docking/sdf_files/*.sdf
+!scripts/exps/lead/docking/sdf_files/README.md
 scripts/exps/pmo/main/genmol/results/
 scripts/exps/pmo/pmo_runs*/
 scripts/exps/pmo/old/
